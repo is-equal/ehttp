@@ -618,3 +618,105 @@ func TestRouterGroups(t *testing.T) {
 		ehttptest.Eq(t, "inner.Use must not affect the outer group", len(log), 0)
 	})
 }
+
+// A param or wildcard value with a ".." part gets 403 and a NUL or backslash
+// gets 400, and the handler does not run (RFC 9110 §15.5.4, §15.5.1).
+func TestRouterDecodedParamGuard(t *testing.T) {
+	t.Parallel()
+
+	s := NewServer()
+	s.GET("/p/:v", func(res *ResponseWriter, req *Request) { res.Set("X-Ran", "1"); res.String(req.Param("v")) })
+	s.GET("/w/...", func(res *ResponseWriter, req *Request) { res.Set("X-Ran", "1"); res.String(req.Param("...")) })
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+
+	get := func(path string) (int, string, bool) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+
+		body, _ := io.ReadAll(resp.Body)
+
+		return resp.StatusCode, string(body), resp.Header.Get("X-Ran") == "1"
+	}
+
+	bad := []struct {
+		value string
+		code  int
+	}{
+		{"%2e%2e%2f", 403}, {"..%2f", 403}, {"%2e%2e", 403}, {"%2E%2E", 403}, {".%2e", 403},
+		{"%2e.", 403}, {"a%2f..%2fb", 403}, {"%00", 400}, {"%5c", 400}, {"%5C", 400},
+	}
+
+	for _, tt := range bad {
+		for _, prefix := range []string{"/p/", "/w/"} {
+			t.Run(prefix+tt.value, func(t *testing.T) {
+				t.Parallel()
+
+				code, _, ran := get(prefix + tt.value)
+				ehttptest.Eq(t, "RFC 9110 §15.5 (the send module: up-path 403, NUL 400)", code, tt.code)
+				ehttptest.Eq(t, "the handler does not run for a refused value", ran, false)
+			})
+		}
+	}
+
+	t.Run("literal dot-dot in a wildcard", func(t *testing.T) {
+		t.Parallel()
+
+		code, _, ran := get("/w/../secret.txt")
+		ehttptest.Eq(t, "RFC 9110 §15.5.4", code, 403)
+		ehttptest.Eq(t, "the handler does not run for a refused value", ran, false)
+	})
+
+	t.Run("literal dot-dot in a param", func(t *testing.T) {
+		t.Parallel()
+
+		code, _, ran := get("/p/..")
+		ehttptest.Eq(t, "RFC 9110 §15.5.4", code, 403)
+		ehttptest.Eq(t, "the handler does not run for a refused value", ran, false)
+	})
+
+	for _, tt := range []struct{ path, want string }{
+		{"/p/a%2Fb", "a/b"},
+		{"/w/a%2Fb", "a/b"},
+		{"/p/%252e%252e", "%2e%2e"},
+		{"/w/%252e%252e", "%2e%2e"},
+		{"/p/%2e", "."},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			t.Parallel()
+
+			code, body, ran := get(tt.path)
+			ehttptest.Eq(t, "RFC 3986 §2.1 (data stays data)", code, 200)
+			ehttptest.Eq(t, "the handler runs for a data value", ran, true)
+			ehttptest.Eq(t, "RFC 3986 §2.1", body, tt.want)
+		})
+	}
+}
+
+func TestRouterRefusedRequestKeepsNoParams(t *testing.T) {
+	t.Parallel()
+
+	seen := "unset"
+
+	s := NewServer()
+	s.Use(func(next Handler) HandlerFunc {
+		return func(res *ResponseWriter, req *Request) {
+			next.ServeHTTP(res, req)
+
+			seen = req.Param("a")
+		}
+	})
+	s.GET("/q/:a/:b", aText("ok"))
+
+	rec := aDo(s, "GET", "/q/ok/..")
+	ehttptest.Eq(t, "RFC 9110 §15.5.4", rec.Code, 403)
+	ehttptest.Eq(t, "a refused request keeps no partial params", seen, "")
+}

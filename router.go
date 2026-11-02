@@ -241,7 +241,11 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	endpoint, matched := router.find(method, url_segments)
 
 	if endpoint != nil {
-		endpoint.bind(req, url_segments)
+		if status := endpoint.bind(req, url_segments); status != 0 {
+			router.wrap(router.statusHandler(status)).ServeHTTP(res, req)
+			return
+		}
+
 		req.Request.Pattern = endpoint.pattern
 		endpoint.handle(res, req)
 
@@ -360,14 +364,20 @@ func (route *route) matchParam(i int, value string) bool {
 	return value != ""
 }
 
-// bind writes the parameters of a fully matched route to the request.
-func (route *route) bind(req *Request, segments []string) {
+// bind writes the parameters of a fully matched route to the request. It
+// returns 0, or the status to send instead of calling the handler: 400 for a
+// NUL or a backslash, 403 for a ".." part (RFC 9110 §15.5.1, §15.5.4).
+func (route *route) bind(req *Request, segments []string) int {
+	if status := route.checkValues(segments); status != 0 {
+		return status
+	}
+
 	for i, route_segment := range route.segments {
 		if route_segment == "..." {
-			rest, _ := decodeRest(segments[i:]) // match checked the escapes
+			rest, _ := decodeRest(segments[i:])
 			req.Request.SetPathValue("...", rest)
 
-			return
+			return 0
 		}
 
 		if !strings.HasPrefix(route_segment, ":") {
@@ -378,6 +388,64 @@ func (route *route) bind(req *Request, segments []string) {
 		value, _ := decodeSegment(segments[i])
 		req.Request.SetPathValue(key, value)
 	}
+
+	return 0
+}
+
+// checkValues returns the status for the first refused param value, or 0. It
+// runs before any value is written, so a refused request keeps no params.
+func (route *route) checkValues(segments []string) int {
+	for i, route_segment := range route.segments {
+		if route_segment == "..." {
+			return restStatus(segments[i:])
+		}
+
+		if !strings.HasPrefix(route_segment, ":") {
+			continue
+		}
+
+		value, _ := decodeSegment(segments[i])
+		if status := unsafeStatus(value); status != 0 {
+			return status
+		}
+	}
+
+	return 0
+}
+
+// restStatus checks each wildcard segment alone. The parts split on "/" of the
+// joined value are the parts of the segments, so this needs no join.
+func restStatus(segments []string) int {
+	for _, segment := range segments {
+		value, _ := decodeSegment(segment) // match checked the escapes
+		if status := unsafeStatus(value); status != 0 {
+			return status
+		}
+	}
+
+	return 0
+}
+
+// unsafeStatus checks a decoded param value, as the send module does: a NUL or
+// a backslash gives 400, and a ".." part between "/" gives 403. A decoded "/"
+// alone is data, and so is a single "." part. A value without ".." costs one
+// scan.
+func unsafeStatus(value string) int {
+	if strings.ContainsAny(value, "\\\x00") {
+		return StatusBadRequest
+	}
+
+	if !strings.Contains(value, "..") {
+		return 0
+	}
+
+	for part := range strings.SplitSeq(value, "/") {
+		if part == ".." {
+			return StatusForbidden
+		}
+	}
+
+	return 0
 }
 
 // validEscapes reports whether every segment has valid percent escapes. It
@@ -393,9 +461,10 @@ func validEscapes(segments []string) bool {
 }
 
 // decodeRest joins the segments of a wildcard and decodes each one, once. The
-// value can hold "/", ".." and NUL: the caller must confine it before file use
-// (for example with os.Root or filepath.IsLocal). An invalid escape gives no
-// match, as for a single param. Over HTTP this cannot run: Request.Path is
+// value can hold "/" and ".". A ".." part gives 403 and a NUL or backslash
+// gives 400 (see unsafeStatus). The caller must still confine the value before
+// file use (for example with os.Root or filepath.IsLocal). An invalid escape
+// gives no match, as for a single param. Over HTTP this cannot run: Request.Path is
 // URL.EscapedPath and net/http answers 400 for a bad escape.
 func decodeRest(segments []string) (string, bool) {
 	rest := strings.Join(segments, "/")
@@ -464,6 +533,13 @@ func (r *Router) methodNotAllowedHandler(segments []string) HandlerFunc {
 	return func(res *ResponseWriter, req *Request) {
 		r.setAllow(res, segments)
 		res.SendStatus(StatusMethodNotAllowed)
+	}
+}
+
+// statusHandler sends a status that the router chose before the handler ran.
+func (r *Router) statusHandler(status int) HandlerFunc {
+	return func(res *ResponseWriter, _ *Request) {
+		res.SendStatus(status)
 	}
 }
 
