@@ -18,7 +18,7 @@ import (
 func TestCacheOrderMatrix(t *testing.T) {
 	t.Parallel()
 
-	min, hour := time.Minute, time.Hour
+	minute, hour := time.Minute, time.Hour
 	age := func(d time.Duration) string { return ehttp.CacheControl(d, false) }
 
 	type mws = []ehttp.MiddlewareHandlerFunc
@@ -29,27 +29,27 @@ func TestCacheOrderMatrix(t *testing.T) {
 		code          int
 		want          string
 	}{
-		{"nested Cache, inner wins", nil, mws{middleware.Cache(hour), middleware.Cache(min)}, 200, age(min)},
-		{"global Cache, route Cache wins", mws{middleware.Cache(hour)}, mws{middleware.Cache(min)}, 200, age(min)},
-		{"global Cache(1m), route Cache(1h)", mws{middleware.Cache(min)}, mws{middleware.Cache(hour)}, 200, age(hour)},
-		{"nested ErrorCache, inner wins", nil, mws{middleware.ErrorCache(min), middleware.ErrorCache(hour)}, 404, age(hour)},
-		{"global ErrorCache, route ErrorCache wins", mws{middleware.ErrorCache(hour)}, mws{middleware.ErrorCache(min)}, 404, age(min)},
-		{"Cache outside ErrorCache: 200", nil, mws{middleware.Cache(hour), middleware.ErrorCache(min)}, 200, age(hour)},
-		{"Cache outside ErrorCache: 404", nil, mws{middleware.Cache(hour), middleware.ErrorCache(min)}, 404, age(min)},
-		{"Cache outside ErrorCache: 500", nil, mws{middleware.Cache(hour), middleware.ErrorCache(min)}, 500, "no-store"},
-		{"ErrorCache outside Cache: 200", nil, mws{middleware.ErrorCache(min), middleware.Cache(hour)}, 200, age(hour)},
-		{"ErrorCache outside Cache: 404", nil, mws{middleware.ErrorCache(min), middleware.Cache(hour)}, 404, age(min)},
-		{"ErrorCache outside Cache: 500", nil, mws{middleware.ErrorCache(min), middleware.Cache(hour)}, 500, "no-store"},
-		{"global ErrorCache, route Cache: 200", mws{middleware.ErrorCache(min)}, mws{middleware.Cache(hour)}, 200, age(hour)},
-		{"global ErrorCache, route Cache: 404", mws{middleware.ErrorCache(min)}, mws{middleware.Cache(hour)}, 404, age(min)},
-		{"global Cache, route ErrorCache: 200", mws{middleware.Cache(hour)}, mws{middleware.ErrorCache(min)}, 200, age(hour)},
-		{"global Cache, route ErrorCache: 404", mws{middleware.Cache(hour)}, mws{middleware.ErrorCache(min)}, 404, age(min)},
+		{"nested Cache, inner wins", nil, mws{middleware.Cache(hour), middleware.Cache(minute)}, 200, age(minute)},
+		{"global Cache, route Cache wins", mws{middleware.Cache(hour)}, mws{middleware.Cache(minute)}, 200, age(minute)},
+		{"global Cache(1m), route Cache(1h)", mws{middleware.Cache(minute)}, mws{middleware.Cache(hour)}, 200, age(hour)},
+		{"nested ErrorCache, inner wins", nil, mws{middleware.ErrorCache(minute), middleware.ErrorCache(hour)}, 404, age(hour)},
+		{"global ErrorCache, route ErrorCache wins", mws{middleware.ErrorCache(hour)}, mws{middleware.ErrorCache(minute)}, 404, age(minute)},
+		{"Cache outside ErrorCache: 200", nil, mws{middleware.Cache(hour), middleware.ErrorCache(minute)}, 200, age(hour)},
+		{"Cache outside ErrorCache: 404", nil, mws{middleware.Cache(hour), middleware.ErrorCache(minute)}, 404, age(minute)},
+		{"Cache outside ErrorCache: 500", nil, mws{middleware.Cache(hour), middleware.ErrorCache(minute)}, 500, "no-store"},
+		{"ErrorCache outside Cache: 200", nil, mws{middleware.ErrorCache(minute), middleware.Cache(hour)}, 200, age(hour)},
+		{"ErrorCache outside Cache: 404", nil, mws{middleware.ErrorCache(minute), middleware.Cache(hour)}, 404, age(minute)},
+		{"ErrorCache outside Cache: 500", nil, mws{middleware.ErrorCache(minute), middleware.Cache(hour)}, 500, "no-store"},
+		{"global ErrorCache, route Cache: 200", mws{middleware.ErrorCache(minute)}, mws{middleware.Cache(hour)}, 200, age(hour)},
+		{"global ErrorCache, route Cache: 404", mws{middleware.ErrorCache(minute)}, mws{middleware.Cache(hour)}, 404, age(minute)},
+		{"global Cache, route ErrorCache: 200", mws{middleware.Cache(hour)}, mws{middleware.ErrorCache(minute)}, 200, age(hour)},
+		{"global Cache, route ErrorCache: 404", mws{middleware.Cache(hour)}, mws{middleware.ErrorCache(minute)}, 404, age(minute)},
 		{"inner off switch falls to the outer ErrorCache", nil,
-			mws{middleware.ErrorCache(hour), middleware.ErrorCache(min, middleware.ErrorCacheStatus(404, 0))}, 404, age(hour)},
+			mws{middleware.ErrorCache(hour), middleware.ErrorCache(minute, middleware.ErrorCacheStatus(404, 0))}, 404, age(hour)},
 		{"outer off switch, inner ErrorCache decides", nil,
-			mws{middleware.ErrorCache(min, middleware.ErrorCacheStatus(404, 0)), middleware.ErrorCache(hour)}, 404, age(hour)},
-		{"only an off switch: no header", nil, mws{middleware.ErrorCache(min, middleware.ErrorCacheStatus(404, 0))}, 404, ""},
-		{"three levels", mws{middleware.Cache(hour)}, mws{middleware.Cache(min), middleware.Cache(2 * min)}, 200, age(2 * min)},
+			mws{middleware.ErrorCache(minute, middleware.ErrorCacheStatus(404, 0)), middleware.ErrorCache(hour)}, 404, age(hour)},
+		{"only an off switch: no header", nil, mws{middleware.ErrorCache(minute, middleware.ErrorCacheStatus(404, 0))}, 404, ""},
+		{"three levels", mws{middleware.Cache(hour)}, mws{middleware.Cache(minute), middleware.Cache(2 * minute)}, 200, age(2 * minute)},
 	}
 
 	for _, tt := range tests {
@@ -130,3 +130,40 @@ func TestCacheOrderWithWeakEtag(t *testing.T) {
 }
 
 func mws2(m ...ehttp.MiddlewareHandlerFunc) []ehttp.MiddlewareHandlerFunc { return m }
+
+// Recover answers a panic through the writer at its own place in the stack.
+func TestCacheOrderWithRecover(t *testing.T) {
+	t.Parallel()
+
+	boom := func(*ehttp.ResponseWriter, *ehttp.Request) { panic("boom") }
+	hour := time.Hour
+	outer := middleware.ErrorCache(time.Minute, middleware.ErrorCacheStatus(500, hour))
+	inner := middleware.ErrorCache(time.Minute, middleware.ErrorCacheStatus(500, time.Second))
+
+	rec := ehttptest.Do(fixtures.Handler(boom, outer, middleware.Recover(), inner), fixtures.Req("GET", "/x"))
+	ehttptest.Eq(t, "Recover between two ErrorCache", rec.Code, 500)
+	ehttptest.Eq(t, "the outer ErrorCache decides: the inner one left the request", rec.Header().Get("Cache-Control"), ehttp.CacheControl(hour, false))
+
+	rec = ehttptest.Do(fixtures.Handler(boom, middleware.Recover(), outer, inner), fixtures.Req("GET", "/x"))
+	ehttptest.Eq(t, "Recover outside both", rec.Code, 500)
+	ehttptest.Eq(t, "no ErrorCache is in the stack when Recover answers", rec.Header().Get("Cache-Control"), "")
+}
+
+// A joined Cache leaves the request when its handler returns: a write of an
+// outer middleware after that gets no Cache header.
+func TestCacheOrderOuterWriteAfterJoin(t *testing.T) {
+	t.Parallel()
+
+	late := func(next ehttp.Handler) ehttp.HandlerFunc {
+		return func(res *ehttp.ResponseWriter, req *ehttp.Request) {
+			next.ServeHTTP(res, req)
+			res.String("late")
+		}
+	}
+	nothing := func(*ehttp.ResponseWriter, *ehttp.Request) {}
+
+	rec := ehttptest.Do(fixtures.Handler(nothing, middleware.ErrorCache(time.Minute), late, middleware.Cache(time.Hour)), fixtures.Req("GET", "/x"))
+
+	ehttptest.Eq(t, "late write", rec.Body.String(), "late")
+	ehttptest.Eq(t, "Cache left the request", rec.Header().Get("Cache-Control"), "")
+}
