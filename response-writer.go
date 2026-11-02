@@ -19,10 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/is-equal/ehttp/internal/etag"
 	"github.com/is-equal/ehttp/internal/hook"
 )
 
@@ -135,7 +135,7 @@ type ResponseWriter struct {
 	template *template.Template
 	sent     bool
 	bodySent bool // a body was written; a status line alone is not a body
-	mode     Mode // the mode of the server: how a strict error ends (see fail)
+	mode     Mode // the mode of the server: how a strict error ends
 
 	// owned are the fields that a middleware set before the handler (see Own).
 	// ownedBuf keeps the first ones without an allocation (CORS and Secure fit).
@@ -602,8 +602,8 @@ func (res *ResponseWriter) checkSpecial(method, name string) bool {
 	return true
 }
 
-// Set replaces all values of the field name with value. These are mistakes
-// (see fail): an invalid name or value, Set-Cookie and Vary (use Cookie and
+// Set replaces all values of the field name with value. These are mistakes:
+// an invalid name or value, Set-Cookie and Vary (use Cookie and
 // Vary), a call after the header was sent, and a field that a middleware owns
 // (see Own). Development panics. Production logs and does not change the
 // field. It does nothing after the client is gone.
@@ -640,7 +640,7 @@ func (res *ResponseWriter) setField(method, name, value string) {
 // values is one member: nothing is split. It does nothing after the client is
 // gone.
 //
-// These are mistakes (see fail), as for Set: an empty member (Production skips
+// These are mistakes, as for Set: an empty member (Production skips
 // it), a singleton field such as Content-Type (Production does a Set with the
 // last value), an invalid name or value, Set-Cookie and Vary, a call after the
 // header was sent, and a field that a middleware owns.
@@ -876,7 +876,7 @@ func skipOWS(s string) string {
 // change Vary. Each argument can list names with commas. An empty name is
 // skipped, a name that is already there (ASCII case-insensitive) is skipped
 // and "*" replaces all. Vary stays one field line. An invalid value and a call
-// after the header was sent are mistakes (see fail). It does nothing after the
+// after the header was sent are mistakes, as for Set. It does nothing after the
 // client is gone. A handler can add members to a Vary that a middleware owns.
 func (res *ResponseWriter) Vary(names ...string) {
 	res.addVary("Vary", names)
@@ -1019,7 +1019,7 @@ func varyHasLine(line, name string) bool {
 
 // Cookie adds a Set-Cookie field line (RFC 6265 §3). It is the only field that
 // can have many lines. A nil or invalid cookie and a call after the header was
-// sent are mistakes (see fail): Production does not send the cookie. It does
+// sent are mistakes, as for Set: Production does not send the cookie. It does
 // nothing after the client is gone.
 func (res *ResponseWriter) Cookie(cookie *http.Cookie) {
 	if !res.checkCookie(cookie) {
@@ -1266,6 +1266,11 @@ func (res *ResponseWriter) JSON(v interface{}) {
 // SendFile serves the file at the path name. It serves the path that the caller
 // gives, so absolute paths and symbolic links are served. A path with a ".."
 // element gets 404. Do not pass request data without validation.
+//
+// A status set before SendFile other than 200 is the status of the response:
+// the file is the body, and Range and the conditional fields are not used.
+// Otherwise SendFile answers them (RFC 9110 sections 13 and 14), and an
+// If-Match or If-None-Match with an invalid syntax gets 400.
 func (res *ResponseWriter) SendFile(name string) {
 	if res.finished() {
 		return
@@ -1281,8 +1286,16 @@ func (res *ResponseWriter) SendFile(name string) {
 		return
 	}
 
-	if res.code == 0 {
-		res.code = StatusOK
+	code := res.code
+
+	if code == 0 {
+		code = StatusOK
+		res.code = code
+	}
+
+	if code == StatusOK && !etag.ValidRequest(res.request.Header) {
+		res.SendStatus(StatusBadRequest)
+		return
 	}
 
 	file, err := os.Open(name)
@@ -1307,79 +1320,194 @@ func (res *ResponseWriter) SendFile(name string) {
 	file_modtime := file_stat.ModTime()
 	file_name := filepath.Base(name)
 
+	if code != StatusOK {
+		res.sendFileWithStatus(code, file, file_name, file_stat)
+		return
+	}
+
 	hash := crc32.ChecksumIEEE([]byte(file_name + file_modtime.String() + strconv.FormatInt(file_size, 10)))
-	etag := fmt.Sprintf(`W/"%d-%08x"`, file_size, hash)
+	res.Header().Set(HeaderEtag, fmt.Sprintf(`W/"%d-%08x"`, file_size, hash))
 
-	res.Header().Set(HeaderAcceptRanges, "bytes")
-	res.Header().Set(HeaderEtag, etag)
-	res.Header().Set(HeaderLastModified, file_modtime.UTC().Format(http.TimeFormat))
+	// http.ServeContent answers the conditional and range fields (RFC 9110
+	// section 13 and 14): If-Match, If-None-Match, If-Modified-Since,
+	// If-Unmodified-Since, If-Range and Range with one or more ranges.
+	w := http.ResponseWriter(res)
+	req := fileRequest(res.request)
 
-	if fileIsNotModified(res, etag, file_modtime) {
-		res.SendStatus(StatusNotModified)
-		return
+	if req.Header.Get(HeaderRange) != "" {
+		w = rangeWriter{ResponseWriter: res, size: file_size}
 	}
 
-	req := res.request
+	http.ServeContent(w, req, file_name, file_modtime, file)
+}
 
-	if ims := req.Header.Get(HeaderIfModifiedSince); ims != "" {
-		if t, err := time.Parse(http.TimeFormat, ims); err == nil && !file_modtime.After(t) {
-			res.SendStatus(StatusNotModified)
+// sendFileWithStatus sends the file as the body of a response with the status
+// code that the handler set. Range and the conditional fields apply to a 2xx
+// response only (RFC 9110 sections 13.2.1 and 14.2).
+func (res *ResponseWriter) sendFileWithStatus(code int, file *os.File, name string, info os.FileInfo) {
+	ctype := mime.TypeByExtension(filepath.Ext(name))
+
+	if ctype == "" {
+		var buf [512]byte
+		n, _ := io.ReadFull(file, buf[:])
+		ctype = http.DetectContentType(buf[:n])
+
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			res.logger().Error("seeker can't seek", zap.Error(err))
+			res.SendStatus(StatusInternalServerError)
 			return
 		}
 	}
 
-	{
-		file_mimetype := mime.TypeByExtension(filepath.Ext(name))
+	h := res.Header()
+	h.Set(HeaderContentType, ctype)
+	h.Set(HeaderContentLength, strconv.FormatInt(info.Size(), 10))
+	h.Set(HeaderLastModified, info.ModTime().UTC().Format(http.TimeFormat))
 
-		if file_mimetype == "" {
-			var buf [512]byte
-			n, _ := io.ReadFull(file, buf[:])
-			file_mimetype = http.DetectContentType(buf[:n])
-			_, err := file.Seek(0, io.SeekStart)
+	res.writeHeader(code)
 
-			if err != nil {
-				res.logger().Error("seeker can't seek", zap.Error(err))
-				res.SendStatus(StatusInternalServerError)
-				return
-			}
-		}
-
-		res.Header().Set(HeaderContentType, file_mimetype)
-	}
-
-	if req.Method == MethodHead {
-		res.Header().Set(HeaderContentLength, strconv.FormatInt(file_size, 10))
-		res.SendStatus(res.code)
+	if res.request.Method == MethodHead {
 		return
 	}
 
-	header_range := req.Header.Get(HeaderRange)
-
-	if header_range != "" {
-		start, end, code := fileParseRange(header_range, file_size)
-
-		if code != http.StatusPartialContent {
-			res.SendStatus(code)
-			return
-		}
-
-		res.Header().Set(HeaderContentRange, fmt.Sprintf("bytes %d-%d/%d", start, end, file_size))
-		res.Header().Set(HeaderContentLength, strconv.FormatInt(end-start+1, 10))
-
-		res.Status(http.StatusPartialContent)
-
-		res.writeHeader(res.code)
-		res.bodySent = true
-		file.Seek(start, io.SeekStart)
-		_, _ = io.CopyN(res.w, file, end-start+1)
-		return
-	}
-
-	res.Header().Set(HeaderContentLength, strconv.FormatInt(file_size, 10))
-
-	res.writeHeader(res.code)
 	res.bodySent = true
 	_, _ = file.WriteTo(res.w)
+}
+
+// headerIfRange is not public: only SendFile reads it.
+const headerIfRange = "If-Range"
+
+// rangeWriter adds "Content-Range: bytes */size" to each 416 of
+// http.ServeContent, also for a Range with an invalid syntax (RFC 9110
+// section 15.5.17).
+type rangeWriter struct {
+	*ResponseWriter
+	size int64
+}
+
+func (w rangeWriter) WriteHeader(code int) {
+	if h := w.Header(); code == StatusRequestedRangeNotSatisfiable && h.Get(HeaderContentRange) == "" {
+		h.Set(HeaderContentRange, "bytes */"+strconv.FormatInt(w.size, 10))
+	}
+
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// fileRequest returns the request that http.ServeContent gets. Range is
+// defined for GET only, so any other method loses Range and If-Range (RFC 9110
+// section 14.2). A Range with a unit that is not "bytes" is ignored (section
+// 14.2), and the unit is not case-sensitive (section 14.1). The empty
+// members of a range set are dropped, and a set with no member left is
+// invalid: the server answers 416 (sections 14.1.1 and 14.1.2). Any other
+// value stays, and ServeContent answers 416 when the syntax is invalid.
+func fileRequest(req *http.Request) *http.Request {
+	rng := req.Header.Get(HeaderRange)
+
+	if rng == "" {
+		return req
+	}
+
+	if req.Method != MethodGet {
+		return fileHeaderEdit(req, "")
+	}
+
+	unit, set, ok := strings.Cut(rng, "=")
+
+	if !ok || unit == "" || !isToken(unit) {
+		return req
+	}
+
+	if !strings.EqualFold(unit, "bytes") {
+		return fileHeaderEdit(req, "")
+	}
+
+	if fixed := "bytes=" + fileRangeSet(set); fixed != rng {
+		return fileHeaderEdit(req, fixed)
+	}
+
+	return req
+}
+
+// fileHeaderEdit returns a copy of req with the Range value set, or without
+// Range and If-Range when value is empty.
+func fileHeaderEdit(req *http.Request, value string) *http.Request {
+	req = req.WithContext(req.Context())
+	req.Header = req.Header.Clone()
+
+	if value == "" {
+		req.Header.Del(HeaderRange)
+		req.Header.Del(headerIfRange)
+
+		return req
+	}
+
+	req.Header.Set(HeaderRange, value)
+
+	return req
+}
+
+// fileRangeSet drops the members of a bytes range set that have no byte: the
+// empty ones and the suffix of length 0 (RFC 9110 section 14.1.2). The set "-"
+// stays when no member is left. It is invalid, so the answer is 416.
+func fileRangeSet(set string) string {
+	kept, drop := 0, false
+
+	for rest := set; rest != ""; {
+		var m string
+		m, rest, _ = strings.Cut(rest, ",")
+
+		if fileRangeHasByte(m) {
+			kept++
+		} else if strings.TrimSpace(m) != "" {
+			drop = true
+		}
+	}
+
+	switch {
+	case kept == 0:
+		return "-"
+	case !drop:
+		return set
+	}
+
+	var b strings.Builder
+
+	for rest := set; rest != ""; {
+		var m string
+		m, rest, _ = strings.Cut(rest, ",")
+
+		if !fileRangeHasByte(m) {
+			continue
+		}
+
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+
+		b.WriteString(m)
+	}
+
+	return b.String()
+}
+
+// fileRangeHasByte reports that the member m is not empty and is not a suffix
+// of length 0.
+func fileRangeHasByte(m string) bool {
+	m = strings.TrimSpace(m)
+
+	if m == "" {
+		return false
+	}
+
+	first, last, ok := strings.Cut(m, "-")
+
+	if !ok || strings.TrimSpace(first) != "" {
+		return true
+	}
+
+	n, err := strconv.ParseInt(strings.TrimSpace(last), 10, 64)
+
+	return err != nil || n != 0
 }
 
 // hasDotDot reports if any element of the path is "..".
@@ -1391,42 +1519,4 @@ func hasDotDot(name string) bool {
 	}
 
 	return false
-}
-
-func fileIsNotModified(res *ResponseWriter, etag string, modTime time.Time) bool {
-	req := res.request
-
-	if inm := req.Header.Get(HeaderIfNoneMatch); inm != "" && inm == etag {
-		return true
-	}
-
-	if ims := req.Header.Get(HeaderIfModifiedSince); ims != "" {
-		if t, err := time.Parse(http.TimeFormat, ims); err == nil && !modTime.After(t) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func fileParseRange(rangeHeader string, fileSize int64) (start, end int64, statusCode int) {
-	var s, e int64
-
-	if _, err := fmt.Sscanf(rangeHeader, "bytes=%d-%d", &s, &e); err != nil {
-		return 0, 0, StatusRequestedRangeNotSatisfiable
-	}
-
-	if s < 0 || s >= fileSize {
-		return 0, 0, StatusRequestedRangeNotSatisfiable
-	}
-
-	if e <= 0 || e >= fileSize {
-		e = fileSize - 1
-	}
-
-	if s > e {
-		return 0, 0, StatusRequestedRangeNotSatisfiable
-	}
-
-	return s, e, StatusPartialContent
 }
