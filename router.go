@@ -98,6 +98,7 @@ func (r *Router) Handle(method, pattern string, h HandlerFunc, m ...MiddlewareHa
 		segments = segments[:len(segments)-1]
 	}
 
+	mustNotHaveDotSegment(strings.ToUpper(method), r.prefix+pattern, segments)
 	r.mustBeNew(strings.ToUpper(method), r.prefix+pattern, segments)
 
 	r.routes = append(r.routes, &route{
@@ -108,6 +109,31 @@ func (r *Router) Handle(method, pattern string, h HandlerFunc, m ...MiddlewareHa
 		handle:      h,
 		middlewares: m,
 	})
+}
+
+// mustNotHaveDotSegment panics when a static segment of a pattern can never be
+// reached. A client removes dot segments before it sends (RFC 3986 §5.2.4),
+// and the router refuses a NUL or a backslash. A static segment compares the
+// raw text, so a segment that decodes to "." or ".." (for example "%2e"), or
+// holds a NUL or a backslash (for example "%00", "%5c"), is also refused.
+func mustNotHaveDotSegment(method, pattern string, segments []string) {
+	for _, segment := range segments {
+		if strings.HasPrefix(segment, ":") || segment == "..." {
+			continue
+		}
+
+		decoded, err := url.PathUnescape(segment)
+		if err != nil {
+			decoded = segment
+		}
+
+		if decoded != "." && decoded != ".." && !strings.ContainsAny(decoded, "\\\x00") {
+			continue
+		}
+
+		bootPanic(method+" "+pattern, "the segment "+quoteValue(segment), "a client removes dot segments before it sends (RFC 3986 §5.2.4), and the router refuses a NUL or a backslash in a path value, so this route can never be reached",
+			"remove the segment")
+	}
 }
 
 // mustBeNew panics when a route with the same method and the same shape of
@@ -238,7 +264,8 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		url_segments = url_segments[:len(url_segments)-1]
 	}
 
-	endpoint, matched := router.find(method, url_segments)
+	endpoint, first := router.find(method, url_segments)
+	matched := first != nil
 
 	if endpoint != nil {
 		if status := endpoint.bind(req, url_segments); status != 0 {
@@ -250,6 +277,13 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		endpoint.handle(res, req)
 
 		return
+	}
+
+	if matched {
+		if status := router.refusal(url_segments); status != 0 {
+			router.wrap(router.statusHandler(status)).ServeHTTP(res, req)
+			return
+		}
 	}
 
 	if matched && method != MethodOptions {
@@ -270,23 +304,23 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	router.wrap(router.notFoundHandler).ServeHTTP(res, req)
 }
 
-// find returns the route that serves the method, and whether any route
-// matched the path. A route of the exact method wins. HEAD falls back to the
+// find returns the route that serves the method, and the first route that
+// matched the path (nil if none matched). A route of the exact method wins. HEAD falls back to the
 // first GET route when no HEAD route matches (RFC 9110 §9.3.2).
-func (r *Router) find(method string, segments []string) (*route, bool) {
+func (r *Router) find(method string, segments []string) (serving, first *route) {
 	var fallback *route
-
-	matched := false
 
 	for _, endpoint := range r.routes {
 		if !endpoint.match(segments) {
 			continue
 		}
 
-		matched = true
+		if first == nil {
+			first = endpoint
+		}
 
 		if endpoint.method == method {
-			return endpoint, true
+			return endpoint, first
 		}
 
 		if method == MethodHead && endpoint.method == MethodGet && fallback == nil {
@@ -294,7 +328,30 @@ func (r *Router) find(method string, segments []string) (*route, bool) {
 		}
 	}
 
-	return fallback, matched
+	return fallback, first
+}
+
+// refusal checks the param values of every route that matches the path. It
+// returns the first 400 (a NUL or a backslash), or else a 403 (a ".." part),
+// or 0. The router answers it before a 405 or an OPTIONS response, with no
+// Allow header.
+func (r *Router) refusal(segments []string) int {
+	status := 0
+
+	for _, endpoint := range r.routes {
+		if !endpoint.match(segments) {
+			continue
+		}
+
+		switch endpoint.checkValues(segments) {
+		case StatusBadRequest:
+			return StatusBadRequest
+		case StatusForbidden:
+			status = StatusForbidden
+		}
+	}
+
+	return status
 }
 
 // setAllow sets the Allow header (RFC 9110 §10.2.1) from the routes that
