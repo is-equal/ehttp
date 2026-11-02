@@ -24,14 +24,7 @@ docker compose -f examples/server/compose.yaml down        # stop and remove
 
 The app has limits (1 CPU, 256 MB) and nginx too (0.5 CPU, 64 MB); the Containers dashboard shows use against them.
 
-Load test with k6 through nginx (a compose profile, run on demand):
-
-```
-docker compose -f examples/server/compose.yaml --profile load run --rm k6
-K6_VUS=20 K6_DURATION=60s docker compose -f examples/server/compose.yaml --profile load run --rm k6
-```
-
-k6 only makes load; its summary is in the terminal. Watch the two dashboards while it runs to see the effect on the app and on the containers.
+Load and stress tests (k6) and the comparison with other frameworks are in a separate repository: https://github.com/is-equal/ehttp_benchmark. Its stress tests target this stack (nginx on 127.0.0.1:8080); watch the two dashboards while they run to see the effect on the app and on the containers.
 
 To open the circuit breaker, send failures: `for i in $(seq 30); do curl -s -o /dev/null "localhost:8080/flaky?fail=1"; done`.
 
