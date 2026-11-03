@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -559,11 +560,20 @@ func FuzzAccepts(f *testing.F) {
 
 // ---------------------------------------------------------------- vary
 
+// dLowerASCII folds ASCII only: field names are case-insensitive (RFC 9110 §5.1).
+func dLowerASCII(s string) string {
+	b := []byte(s)
+	for i := range b {
+		b[i] = lowerASCII(b[i])
+	}
+	return string(b)
+}
+
 func dVaryTokens(h string) []string {
 	var out []string
 	for _, p := range strings.Split(h, ",") {
 		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, strings.ToLower(p))
+			out = append(out, dLowerASCII(p))
 		}
 	}
 	return out
@@ -573,6 +583,9 @@ func FuzzVary(f *testing.F) {
 	for _, s := range [][2]string{
 		{"Origin", "Accept"}, {"Accept", "Accept"}, {"Accept", "accept"},
 		{"Accept-Encoding", "Origin"}, {"A", "B"}, {"", "Origin"}, {"Origin", ""},
+		{"0", "*"}, {"*", "Origin"}, // run 41611842708: "*" covers every name
+		{"ġ", "Ġ"}, // ASCII fold only: these are two names
+		{"0", "\x06"},
 	} {
 		f.Add(s[0], s[1])
 	}
@@ -588,16 +601,45 @@ func FuzzVary(f *testing.F) {
 		res.Vary(b)
 		res.Vary(a)
 
-		// invariant (RFC 9110 §12.5.5): every requested name is listed, once.
-		tokens := dVaryTokens(rec.Header().Get(HeaderVary))
+		// invariant: an invalid value is a mistake and changes nothing (RFC 9110
+		// §5.5). Of the valid names: "*" covers every other name, so the field is
+		// exactly "*" (§12.5.5). Else every valid name is listed, once.
+		var valid []string
+		for _, n := range []string{a, b} {
+			if validFieldValue(n) {
+				valid = append(valid, n)
+			}
+		}
+
+		got := rec.Header().Get(HeaderVary)
+		if len(valid) == 0 {
+			ehttptest.Eq(t, "RFC 9110 §5.5", got, "")
+
+			return
+		}
+
+		if slices.Contains(valid, "*") {
+			ehttptest.Eq(t, "RFC 9110 §12.5.5", got, "*")
+
+			return
+		}
+
+		want := map[string]bool{}
+		for _, n := range valid {
+			want[dLowerASCII(n)] = true
+		}
+
 		count := map[string]int{}
-		for _, tk := range tokens {
+		for _, tk := range dVaryTokens(got) {
 			count[tk]++
 		}
-		for _, n := range []string{a, b} {
-			if count[strings.ToLower(n)] != 1 {
-				t.Errorf("[RFC 9110 §12.5.5] Vary %q: %q appears %d times", rec.Header().Get(HeaderVary), n, count[strings.ToLower(n)])
+		for n := range want {
+			if count[n] != 1 {
+				t.Errorf("[RFC 9110 §12.5.5] Vary %q: %q appears %d times", got, n, count[n])
 			}
+		}
+		if len(count) != len(want) {
+			t.Errorf("[RFC 9110 §5.5] Vary %q lists a name that is not in %q", got, valid)
 		}
 	})
 }
