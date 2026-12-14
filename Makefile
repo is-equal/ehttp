@@ -1,7 +1,7 @@
 # Test, quality and performance gates for ehttp.
 # `make check` is the gate for the push hook: test + allocs + lint + vuln.
 
-GOVULNCHECK_VERSION ?= v1.9.0
+GOVULNCHECK_VERSION ?= v1.11.0
 GOLANGCI_LINT_VERSION ?= v2.16.0
 BENCHSTAT_VERSION   ?= v0.0.0-20261009192801-be2c69fb417e
 BENCHCPUS           ?= 2
