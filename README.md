@@ -94,7 +94,8 @@ admin.GET("/me", handler)
 
 The middlewares run in the order of the list, outside first. Use this order:
 
-1. `middleware.Recover()`: a panic becomes a 500. Put it first.
+1. `middleware.Recover()`: a panic becomes a 500. The log gets the type of
+   the panic value and the stack, not the value. Put it first.
 2. `middleware.ErrorCache(...)`: sets `Cache-Control` for error responses.
    Put it outside `Timeout`, so it covers the 503 of `Timeout`.
 3. `middleware.RequestId()`: sets `X-Request-Id`.
@@ -268,6 +269,10 @@ Read these limits before you use ehttp in production.
 - **Error answers have no body by default.** The 404, 405, 413, 503 and the
   other answers that ehttp makes are a status line only. Set
   `WithErrorHandler` to give them a body (see [Error answers](#error-answers)).
+- **`Recover` does not log the panic value.** A panic value can hold a secret
+  or user data, so the log has only its type (`panic_type`) and the stack.
+  `middleware.Recover(middleware.RecoverWithValue())` also logs the value. Use
+  it in development only.
 
 ## Trusted proxies
 

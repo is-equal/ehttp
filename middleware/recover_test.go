@@ -3,6 +3,7 @@ package middleware_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -114,6 +115,46 @@ func TestRecoverLogsThroughServerLogger(t *testing.T) {
 	ehttptest.Eq(t, "one log line", len(got), 1)
 	ehttptest.Eq(t, "request_id comes from RequestId", got[0].ContextMap()["request_id"], any("rid-9"))
 	ehttptest.Eq(t, "route", got[0].ContextMap()["route"], any("/x"))
+}
+
+// A panic value can hold a secret or user data, so the log gets only its type
+// and the stack by default.
+func TestRecoverLogsThePanicTypeNotTheValue(t *testing.T) {
+	t.Parallel()
+
+	logger, logs := fixtures.ObservedLogger()
+	h := fixtures.HandlerLogged(logger, bPanic(errors.New("db password=hunter2")), middleware.Recover())
+
+	ehttptest.Do(h, fixtures.Req("GET", "/x"))
+
+	got := logs.FilterMessage("panic recovered").All()
+	ehttptest.Eq(t, "one log line", len(got), 1)
+
+	fields := got[0].ContextMap()
+	ehttptest.Eq(t, "the log has the type of the panic value", fields["panic_type"], any("*errors.errorString"))
+	ehttptest.True(t, "the log has the stack", fields["stack"] != nil, "no stack field")
+
+	_, hasValue := fields["panic"]
+	ehttptest.True(t, "the log has no panic value", !hasValue, "panic value logged: %v", fields["panic"])
+
+	for name, v := range fields {
+		ehttptest.True(t, "no field holds the panic value", !strings.Contains(fmt.Sprint(v), "hunter2"), "field %q leaks the panic value", name)
+	}
+}
+
+func TestRecoverWithValueLogsThePanicValue(t *testing.T) {
+	t.Parallel()
+
+	logger, logs := fixtures.ObservedLogger()
+	h := fixtures.HandlerLogged(logger, bPanic("boom"), middleware.Recover(middleware.RecoverWithValue()))
+
+	rec := ehttptest.Do(h, fixtures.Req("GET", "/x"))
+
+	got := logs.FilterMessage("panic recovered").All()
+	ehttptest.Eq(t, "one log line", len(got), 1)
+	ehttptest.Eq(t, "RecoverWithValue logs the value", got[0].ContextMap()["panic"], any("boom"))
+	ehttptest.Eq(t, "RecoverWithValue keeps the type", got[0].ContextMap()["panic_type"], any("string"))
+	ehttptest.True(t, "the value stays out of the response", !strings.Contains(rec.Body.String(), "boom"), "body = %q", rec.Body.String())
 }
 
 func TestRequestIdFeedsTheRequestLogger(t *testing.T) {

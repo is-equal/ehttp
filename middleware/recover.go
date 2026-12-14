@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 	"runtime/debug"
 
@@ -9,8 +10,24 @@ import (
 	"go.uber.org/zap"
 )
 
-// Recover turns a panic into a 500 response. The panic value goes to the log,
-// never to the client.
+// RecoverOption changes the behavior of Recover.
+type RecoverOption func(*recoverConfig)
+
+type recoverConfig struct {
+	logValue bool
+}
+
+// RecoverWithValue logs the panic value too, as the field "panic". Use it in
+// development only: a panic value can hold a secret or user data, for example
+// a password in an error message, and the log keeps it.
+func RecoverWithValue() RecoverOption {
+	return func(cfg *recoverConfig) { cfg.logValue = true }
+}
+
+// Recover turns a panic into a 500 response. The log gets the type of the
+// panic value (the field "panic_type") and the stack, never the value: the
+// value can hold a secret or user data. RecoverWithValue adds the value. The
+// client never gets the value.
 //
 // Before the 500, it removes the headers that describe the body of the failed
 // handler: Content-Type, Content-Length, Content-Encoding, ETag and
@@ -20,7 +37,13 @@ import (
 // {"code":500,"message":"Internal Server Error"}. If a header was already
 // sent, the response cannot be fixed: it aborts the connection with
 // http.ErrAbortHandler.
-func Recover() ehttp.MiddlewareHandlerFunc {
+func Recover(opts ...RecoverOption) ehttp.MiddlewareHandlerFunc {
+	var cfg recoverConfig
+
+	for _, apply := range opts {
+		apply(&cfg)
+	}
+
 	return func(next ehttp.Handler) ehttp.HandlerFunc {
 		return func(res *ehttp.ResponseWriter, req *ehttp.Request) {
 			defer func() {
@@ -33,7 +56,7 @@ func Recover() ehttp.MiddlewareHandlerFunc {
 					panic(r)
 				}
 
-				req.Logger().Error("panic recovered", panicFields(r)...)
+				req.Logger().Error("panic recovered", cfg.panicFields(r)...)
 
 				if res.HeadersSent() {
 					res.Flush() // what was already written reaches the client; a sized body stays complete
@@ -43,7 +66,7 @@ func Recover() ehttp.MiddlewareHandlerFunc {
 
 				removeStaleHeaders(res)
 
-				if sendErrorBody(res, req) {
+				if cfg.sendErrorBody(res, req) {
 					return
 				}
 
@@ -60,7 +83,7 @@ func Recover() ehttp.MiddlewareHandlerFunc {
 // sends its own body and the panic never reaches net/http. As in Recover, a
 // panic with http.ErrAbortHandler goes on, and a panic after a header was sent
 // aborts the connection.
-func sendErrorBody(res *ehttp.ResponseWriter, req *ehttp.Request) bool {
+func (cfg recoverConfig) sendErrorBody(res *ehttp.ResponseWriter, req *ehttp.Request) bool {
 	defer func() {
 		r := recover()
 		if r == nil {
@@ -71,7 +94,7 @@ func sendErrorBody(res *ehttp.ResponseWriter, req *ehttp.Request) bool {
 			panic(r)
 		}
 
-		req.Logger().Error("panic recovered in the error handler", panicFields(r)...)
+		req.Logger().Error("panic recovered in the error handler", cfg.panicFields(r)...)
 
 		if res.HeadersSent() {
 			res.Flush()
@@ -96,6 +119,12 @@ func sendJSON500(res *ehttp.ResponseWriter) {
 }
 
 // panicFields returns the log fields of a recovered panic value r.
-func panicFields(r any) []zap.Field {
-	return []zap.Field{zap.Any("panic", r), zap.ByteString("stack", debug.Stack())}
+func (cfg recoverConfig) panicFields(r any) []zap.Field {
+	fields := []zap.Field{zap.String("panic_type", fmt.Sprintf("%T", r))}
+
+	if cfg.logValue {
+		fields = append(fields, zap.Any("panic", r))
+	}
+
+	return append(fields, zap.ByteString("stack", debug.Stack()))
 }

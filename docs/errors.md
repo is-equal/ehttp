@@ -1,15 +1,15 @@
 ---
-title: Error answers
-description: The error answers that ehttp makes itself, and the error handler that writes their body.
+title: Error answers and the log of Recover
+description: The error answers that ehttp makes itself, the error handler that writes their body, what Recover logs.
 status: implemented
 updated: 2026-12-14
-tags: [errors, router, middleware, recover]
+tags: [errors, router, middleware, recover, logging, server]
 related:
   - configuration.md
   - caching.md
 ---
 
-# Error answers
+# Error answers and the log of Recover
 
 ## Error answers
 
@@ -90,6 +90,18 @@ ehttp.WithErrorHandler(func(res *ehttp.ResponseWriter, req *ehttp.Request, statu
 The answers that `SendFile` and `Redirect` make (404, 400, 500) do not use the handler, because
 the handler of the route calls these methods and can check the case first.
 
+## What Recover logs
+
+`Recover` logs `panic recovered` at error level with:
+
+| Field | Value |
+|---|---|
+| `panic_type` | The Go type of the panic value, for example `*errors.errorString` |
+| `stack` | The stack of the goroutine |
+| `panic` | The panic value, only with `RecoverWithValue()` |
+
+The client never gets the panic value.
+
 ## Decisions
 
 - **One error handler on the server, called by the framework (2026-12-14).** The error answers had
@@ -103,6 +115,11 @@ the handler of the route calls these methods and can check the case first.
 - **`SendErrorStatus` is a method of `ResponseWriter` (2026-12-14).** The writer already carries the
   settings of the server for the request (templates, mode, redact list). A middleware gets the
   writer, so it needs no other API to reach the handler.
+- **Recover logs the type, not the value (2026-12-14).** A panic value is often an error message
+  with request data, for example a SQL error with a value, or a secret. The log is kept longer and
+  read by more people than the request. The type and the stack find the place of the panic.
+  `RecoverWithValue` is for development. This is a behavior change: before, the log had the field
+  `panic` with the value.
 
 - **The error answer drops the representation headers of the failed handler (2026-12-14).** The
   handler can set `Content-Length` or `Content-Encoding` and then fail. Without the removal, the

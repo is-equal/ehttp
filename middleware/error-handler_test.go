@@ -145,6 +145,9 @@ func TestRecoverSendsItsBodyWhenTheErrorHandlerPanics(t *testing.T) {
 
 	got := logs.FilterMessage("panic recovered in the error handler").All()
 	ehttptest.Eq(t, "one log line for each panic of the error handler", len(got), 2)
+
+	_, hasValue := got[0].ContextMap()["panic"]
+	ehttptest.True(t, "the log has no panic value", !hasValue, "panic value logged: %v", got[0].ContextMap()["panic"])
 }
 
 func TestRecoverSendsItsBodyWhenTheErrorHandlerSendsNothing(t *testing.T) {

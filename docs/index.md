@@ -20,4 +20,4 @@ reasons for it.
 | [headers.md](headers.md) | Who owns a response header: a middleware or the handler |
 | [caching.md](caching.md) | `Cache` and `ErrorCache`: the cache policy of each status |
 | [static-files.md](static-files.md) | `SendFile` and its strong `ETag` |
-| [errors.md](errors.md) | The error answers and the error handler |
+| [errors.md](errors.md) | The error answers, the error handler and the log of `Recover` |
