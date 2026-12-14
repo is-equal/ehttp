@@ -2,7 +2,7 @@
 
 ## Benchmarks
 
-`make bench` always runs in the `bench` image (Alpine, `golang:1.27.3-alpine`).
+`make bench` always runs in the `bench` image (Alpine, `golang:1.27.5-alpine`).
 It limits the container to `BENCHCPUS` CPUs (a fixed cpuset, default `2`) and
 `BENCHMEM` of memory (default `1g`), and sets `GOMAXPROCS` to `BENCHCPUS`.
 The module is mounted read-only. The Go caches are in the volume
