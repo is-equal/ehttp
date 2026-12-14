@@ -44,6 +44,7 @@ type Router struct {
 	logger      *zap.Logger
 	mode        Mode
 	redact      *redact.Matcher // nil is the default list
+	onError     ErrorHandler    // nil sends the error answers with no body
 }
 
 type route struct {
@@ -373,6 +374,7 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		template: router.template,
 		mode:     router.mode,
 		redact:   router.redact,
+		onError:  router.onError,
 	}
 	req.res = res
 
@@ -794,10 +796,12 @@ func (r *Router) optionsHandler(segments []string) HandlerFunc {
 	}
 }
 
+// methodNotAllowedHandler sets Allow before the error handler runs, so the
+// 405 keeps it (RFC 9110 §15.5.6).
 func (r *Router) methodNotAllowedHandler(segments []string) HandlerFunc {
 	return func(res *ResponseWriter, req *Request) {
 		r.setAllow(res, segments)
-		res.SendStatus(StatusMethodNotAllowed)
+		res.SendErrorStatus(StatusMethodNotAllowed)
 	}
 }
 
@@ -805,10 +809,10 @@ func (r *Router) methodNotAllowedHandler(segments []string) HandlerFunc {
 func (r *Router) statusHandler(status int) HandlerFunc {
 	return func(res *ResponseWriter, req *Request) {
 		req.flags.Or(flagPreflightHandled)
-		res.SendStatus(status)
+		res.SendErrorStatus(status)
 	}
 }
 
 func (r *Router) notFoundHandler(res *ResponseWriter, req *Request) {
-	res.SendStatus(StatusNotFound)
+	res.SendErrorStatus(StatusNotFound)
 }

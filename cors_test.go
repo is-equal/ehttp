@@ -171,6 +171,29 @@ func TestCorsRefusalLogHasNoSecrets(t *testing.T) {
 	ehttptest.True(t, "the log has no secret value", !strings.Contains(fmt.Sprint(e.ContextMap()), "secret"), "log: %v", e.ContextMap())
 }
 
+// The refusal is logged before the error handler runs, because the error
+// handler is application code and can panic.
+func TestCorsLogsTheRefusalWhenTheErrorHandlerPanics(t *testing.T) {
+	t.Parallel()
+
+	l, logs := aObserved()
+	s := NewServer(WithLogger(l), WithErrorHandler(func(*ResponseWriter, *Request, int) { panic("boom") }))
+	s.Use(
+		func(next Handler) HandlerFunc { // like middleware.Recover
+			return func(res *ResponseWriter, req *Request) {
+				defer func() { _ = recover() }()
+
+				next.ServeHTTP(res, req)
+			}
+		},
+		Cors(CorsOptions{Origin: []string{"https://b.example"}}),
+	)
+
+	aDo(s, "OPTIONS", "/x", HeaderOrigin, "https://a.example", HeaderAccessControlRequestMethod, "GET")
+
+	ehttptest.Eq(t, "the refusal is logged", logs.FilterMessage("the request did not pass cors validation").Len(), 1)
+}
+
 func TestCorsOptionsChecks(t *testing.T) {
 	t.Parallel()
 

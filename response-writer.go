@@ -119,6 +119,7 @@ func WithResponseWriter(res *ResponseWriter) (*ResponseWriter, *ResponseWriterIn
 		template: res.template,
 		mode:     res.mode,
 		redact:   res.redact,
+		onError:  res.onError,
 	}
 	inner.inheritOwned(res)
 	i.inner = inner
@@ -139,6 +140,8 @@ type ResponseWriter struct {
 	bodySent bool            // a body was written; a status line alone is not a body
 	mode     Mode            // the mode of the server: how a strict error ends
 	redact   *redact.Matcher // the names whose values a log hides; nil is the default list
+	onError  ErrorHandler    // the handler of WithErrorHandler; nil sends an error status with no body
+	inError  bool            // the error handler runs: a SendErrorStatus inside it is SendStatus
 
 	// dev tracks the fields that a middleware set (see Own). Nil in Production.
 	dev *ownedDev
@@ -156,6 +159,7 @@ func init() {
 	}
 	hook.SetStatus = func(v any, code int) { hookWriter("hook.SetStatus", v).code = code }
 	hook.BootPanic = bootPanic
+	hook.SendErrorBody = func(v any, code int) bool { return hookWriter("hook.SendErrorBody", v).sendErrorBody(code) }
 }
 
 // hookWriter returns v as a *ResponseWriter. Any other value, also a nil

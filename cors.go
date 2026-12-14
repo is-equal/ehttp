@@ -122,8 +122,7 @@ func corsPreflight(res *ResponseWriter, req *Request, o *CorsOptions) {
 		return
 	}
 
-	res.SendStatus(StatusForbidden)
-
+	// The log comes first, because the error handler is application code and can panic.
 	req.newLogger().Warn("the request did not pass cors validation",
 		zap.String("path", req.Path()),
 		zap.String("host", req.Host()),
@@ -131,6 +130,8 @@ func corsPreflight(res *ResponseWriter, req *Request, o *CorsOptions) {
 		zap.String("request_method", res.redact.Value(HeaderAccessControlRequestMethod, req.Header(HeaderAccessControlRequestMethod))),
 		zap.Strings("request_headers", headerNames(req.Header(HeaderAccessControlRequestHeaders))),
 	)
+
+	res.SendErrorStatus(StatusForbidden)
 }
 
 // headerNames splits a list of field names.

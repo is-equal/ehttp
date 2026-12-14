@@ -11,7 +11,10 @@ import (
 
 // Timeout sets a deadline on the request context. It is cooperative: the
 // handler runs in the same goroutine and must respect the context. If the
-// deadline passed and no header was sent, it sends 503. It sets no
+// deadline passed and no header was sent, it sends 503 through the error
+// handler of the server (ehttp.WithErrorHandler). Before the 503, it removes
+// the headers that describe the body of the handler: Content-Type,
+// Content-Length, Content-Encoding, ETag and Last-Modified. It sets no
 // Cache-Control: a 503 is not heuristically cacheable (RFC 9110 §15.6.4), so
 // without an explicit lifetime, a cache does not store it; use ErrorCache for
 // the error cache policy.
@@ -35,8 +38,12 @@ func Timeout(timeout time.Duration) ehttp.MiddlewareHandlerFunc {
 
 			next.ServeHTTP(res, req.WithContext(ctx))
 
+			// The error handler gets the request with its own context, not the expired one.
+			req.Request = orig
+
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) && !res.HeadersSent() {
-				res.SendStatus(ehttp.StatusServiceUnavailable)
+				removeStaleHeaders(res)
+				res.SendErrorStatus(ehttp.StatusServiceUnavailable)
 			}
 		}
 	}

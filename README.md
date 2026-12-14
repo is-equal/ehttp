@@ -75,7 +75,8 @@ Register a route with `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `CONNECT` or
 
 A request that does not match returns 404. A path that matches with another
 method returns 405 with an `Allow` header. An `OPTIONS` request returns the
-`Allow` header.
+`Allow` header. These error answers have no body, unless you set an error
+handler (see [Error answers](#error-answers)).
 
 ## Groups and middleware order
 
@@ -123,6 +124,7 @@ The `*ehttp.ResponseWriter` has these methods.
 | `Redirect(url)` | Send a redirect. |
 | `Location(url)` | Set the `Location` header. |
 | `Error(err)` | Send an error response. |
+| `SendErrorStatus(code)` | Send an error status through the error handler of the server. |
 | `Set(name, value)` | Replace the value of a header. |
 | `Append(name, values...)` | Add members to a list header, such as `Allow`. |
 | `Remove(name)` | Remove a header. |
@@ -139,6 +141,52 @@ The `*ehttp.ResponseWriter` has these methods.
 call after the header was sent, panics in `Development` mode. In `Production`
 mode it is logged and the header does not change. `Set-Cookie` and `Vary` have
 their own methods (`Cookie` and `Vary`).
+
+## Error answers
+
+ehttp makes some error answers itself:
+
+| Status | Source |
+| :--- | :--- |
+| 404, 405 | The router: no route matches, or no route has the method. |
+| 400, 403 | The router: a route parameter has a NUL, a backslash or a `..` part. |
+| 403 | `Cors`: a refused preflight request. |
+| 400 | `WeakEtag`: an invalid `If-Match` or `If-None-Match`. |
+| 413 | `BodyLimit`: a declared body above the limit. |
+| 503 | `Timeout`: the deadline passed before the handler answered. |
+| 500 | `Recover`: a panic. |
+
+By default these answers are a status with no body. The 500 of `Recover` is
+the only exception: its body is `{"code":500,"message":"Internal Server Error"}`.
+
+Set `ehttp.WithErrorHandler` to write the body of all these answers in one
+form, for example a problem details document (RFC 9457):
+
+```go
+server := ehttp.NewServer(
+	ehttp.WithErrorHandler(func(res *ehttp.ResponseWriter, req *ehttp.Request, status int) {
+		res.Set(ehttp.HeaderContentType, "application/problem+json")
+		res.JSON(map[string]any{
+			"type":   "about:blank",
+			"title":  http.StatusText(status),
+			"status": status,
+		})
+	}),
+)
+```
+
+The status is already set when the handler runs, so `res.JSON` sends it. The
+headers that ehttp set stay, for example `Allow` on a 405. If the handler sends
+nothing, the status goes out with no body, and the 500 of `Recover` gets the
+JSON body of `Recover`. If the handler panics, `Recover` catches the panic on
+its own 500 and sends its JSON body. Before the 500 of `Recover` and the 503 of
+`Timeout`, the middleware removes the `Content-Type`, `Content-Length`,
+`Content-Encoding`, `ETag` and `Last-Modified` that the failed handler set.
+
+A middleware of your application sends its own error answers through the same
+handler with `res.SendErrorStatus(code)`, for example
+`res.SendErrorStatus(ehttp.StatusUnauthorized)`. Without an error handler,
+`SendErrorStatus` is `SendStatus`.
 
 ## CORS
 
@@ -216,6 +264,10 @@ Read these limits before you use ehttp in production.
   	ContentSecurityPolicy: "frame-ancestors 'self' https://app.example.com",
   })
   ```
+
+- **Error answers have no body by default.** The 404, 405, 413, 503 and the
+  other answers that ehttp makes are a status line only. Set
+  `WithErrorHandler` to give them a body (see [Error answers](#error-answers)).
 
 ## Trusted proxies
 

@@ -114,6 +114,21 @@ func WithTrustedProxies(cidrs ...string) serverOption {
 	}
 }
 
+// WithErrorHandler sets the function that writes the error answers that ehttp
+// makes itself, which have no body by default: the 404, 405, 400 and 403 of
+// the router, the 413 of BodyLimit, the 503 of Timeout, the 403 of a refused
+// CORS preflight, the 400 of WeakEtag and the 500 of Recover. A middleware
+// sends its own error answers through it with res.SendErrorStatus. A nil
+// handler panics.
+func WithErrorHandler(h ErrorHandler) serverOption {
+	if h == nil {
+		bootPanic("WithErrorHandler", "a nil handler", "the server calls it for each error answer that it makes",
+			"pass a function, or remove WithErrorHandler to send these answers with no body")
+	}
+
+	return func(s *Server) { s.router.onError = h }
+}
+
 // WithReadHeaderTimeout sets http.Server.ReadHeaderTimeout. The default is 10 s.
 func WithReadHeaderTimeout(d time.Duration) serverOption {
 	mustBeNonNegative("WithReadHeaderTimeout", d)

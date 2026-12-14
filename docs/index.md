@@ -2,7 +2,7 @@
 title: Documentation index
 description: The map of the ehttp docs, one doc per area of the library.
 status: implemented
-updated: 2026-12-13
+updated: 2026-12-14
 tags: [index]
 related:
   - conventions.md
@@ -20,3 +20,4 @@ reasons for it.
 | [headers.md](headers.md) | Who owns a response header: a middleware or the handler |
 | [caching.md](caching.md) | `Cache` and `ErrorCache`: the cache policy of each status |
 | [static-files.md](static-files.md) | `SendFile` and its strong `ETag` |
+| [errors.md](errors.md) | The error answers and the error handler |

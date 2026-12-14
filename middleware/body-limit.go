@@ -37,7 +37,7 @@ func BodyLimit(l string) ehttp.MiddlewareHandlerFunc {
 			}
 
 			if req.Request.ContentLength > limit {
-				res.SendStatus(ehttp.StatusRequestEntityTooLarge)
+				res.SendErrorStatus(ehttp.StatusRequestEntityTooLarge)
 				return
 			}
 

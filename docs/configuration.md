@@ -2,7 +2,7 @@
 title: Strict configuration at boot
 description: A configuration error panics at boot with one message format; client input never panics and gets a 4xx answer.
 status: implemented
-updated: 2026-12-13
+updated: 2026-12-14
 tags: [configuration, boot, server, router, middleware]
 related:
   - headers.md
@@ -28,6 +28,7 @@ Invalid configuration panics at boot. All boot errors use one message format (`b
 | Cache | A negative duration |
 | Templates | A pattern that `html/template` cannot load |
 | CORS | A configuration that is not valid |
+| `WithErrorHandler` | A nil handler |
 
 ## Client input
 

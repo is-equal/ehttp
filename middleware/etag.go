@@ -39,7 +39,7 @@ func WeakEtag() ehttp.MiddlewareHandlerFunc {
 			header := req.Request.Header
 
 			if !etag.ValidRequest(header) {
-				res.SendStatus(ehttp.StatusBadRequest)
+				res.SendErrorStatus(ehttp.StatusBadRequest)
 				return
 			}
 
