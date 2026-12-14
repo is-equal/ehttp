@@ -189,6 +189,22 @@ func (req *Request) logIgnoredHeader(name, reason string) {
 		zap.String("header", name), zap.String("reason", reason), zap.String("remote_addr", req.Request.RemoteAddr))
 }
 
+// logIgnoredProxyID logs that RequestIdFromProxy ignored the header name of an
+// untrusted peer. A server with no trusted proxy never keeps that id, which is
+// a mistake of the developer, so Development warns. An untrusted peer of a
+// server with trusted proxies is normal traffic, so it gets the debug log.
+func (req *Request) logIgnoredProxyID(name string) {
+	if len(req.proxies) > 0 || req.res == nil || req.res.mode != Development {
+		req.logIgnoredHeader(name, "untrusted peer")
+		return
+	}
+
+	req.newLogger().Warn("ehttp: RequestIdFromProxy ignored the header, because the server has no trusted proxy",
+		zap.String("header", name),
+		zap.String("fix", "pass the address ranges of the proxy to ehttp.WithTrustedProxies"),
+	)
+}
+
 // validHost reports whether h is "host" or "host:port", with "[ipv6]" for IPv6.
 func validHost(h string) bool {
 	if strings.HasPrefix(h, "[") {

@@ -7,6 +7,7 @@ tags: [errors, router, middleware, recover, logging, server]
 related:
   - configuration.md
   - caching.md
+  - request-id.md
 ---
 
 # Error answers and the log of Recover

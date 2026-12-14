@@ -58,10 +58,10 @@ func TestRecover(t *testing.T) {
 		t.Parallel()
 
 		h := fixtures.Handler(bPanic("boom"), middleware.RequestId(), middleware.Recover())
-		rec := ehttptest.Do(h, fixtures.Req("GET", "/x", "X-Request-Id", "abc"))
+		rec := ehttptest.Do(h, fixtures.Req("GET", "/x"))
 
 		ehttptest.Eq(t, "composition", rec.Code, 500)
-		ehttptest.Eq(t, "composition", rec.Header().Get("X-Request-Id"), "abc")
+		ehttptest.True(t, "composition", bUUIDv4.MatchString(rec.Header().Get("X-Request-Id")), "X-Request-Id = %q", rec.Header().Get("X-Request-Id"))
 	})
 
 	t.Run("a panic in a later middleware is also recovered", func(t *testing.T) {
@@ -109,11 +109,11 @@ func TestRecoverLogsThroughServerLogger(t *testing.T) {
 	logger, logs := fixtures.ObservedLogger()
 	h := fixtures.HandlerLogged(logger, bPanic("boom"), middleware.RequestId(), middleware.Recover())
 
-	ehttptest.Do(h, fixtures.Req("GET", "/x", "X-Request-Id", "rid-9"))
+	rec := ehttptest.Do(h, fixtures.Req("GET", "/x"))
 
 	got := logs.FilterMessage("panic recovered").All()
 	ehttptest.Eq(t, "one log line", len(got), 1)
-	ehttptest.Eq(t, "request_id comes from RequestId", got[0].ContextMap()["request_id"], any("rid-9"))
+	ehttptest.Eq(t, "request_id comes from RequestId", got[0].ContextMap()["request_id"], any(rec.Header().Get("X-Request-Id")))
 	ehttptest.Eq(t, "route", got[0].ContextMap()["route"], any("/x"))
 }
 

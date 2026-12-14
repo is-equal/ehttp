@@ -523,7 +523,13 @@ func TestCSecurityRequestId(t *testing.T) {
 	srv.GET("/", func(res *ehttp.ResponseWriter, req *ehttp.Request) { res.String("ok") })
 	ts := fixtures.Start(t, srv)
 
-	// An incoming id is kept only with 1 to 128
+	// The loopback peer of the test client is a trusted proxy here.
+	proxied := ehttp.NewServer(ehttp.WithTrustedProxies("loopback"))
+	proxied.Use(middleware.RequestId(middleware.RequestIdFromProxy(ehttp.HeaderXRequestID)))
+	proxied.GET("/", func(res *ehttp.ResponseWriter, req *ehttp.Request) { res.String("ok") })
+	tsProxied := fixtures.Start(t, proxied)
+
+	// An incoming id is kept only from a trusted proxy and only with 1 to 128
 	// characters of [A-Za-z0-9._-]; otherwise a new id that follows the same rule.
 	validID := regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
@@ -533,18 +539,18 @@ func TestCSecurityRequestId(t *testing.T) {
 		"with space": "a b",
 		"with slash": "a/b",
 	} {
-		t.Run(name+" is replaced by a valid id", func(t *testing.T) {
-			resp, _ := fixtures.Fetch(t, http.MethodGet, ts.URL, http.Header{"X-Request-Id": {id}})
+		t.Run(name+" from a trusted proxy is replaced by a valid id", func(t *testing.T) {
+			resp, _ := fixtures.Fetch(t, http.MethodGet, tsProxied.URL, http.Header{"X-Request-Id": {id}})
 			got := resp.Header.Get("X-Request-Id")
 
-			ehttptest.True(t, "the untrusted id is not echoed", got != id, "echoed %d bytes", len(got))
+			ehttptest.True(t, "the invalid id is not echoed", got != id, "echoed %d bytes", len(got))
 			ehttptest.True(t, "the new id follows the same rule", validID.MatchString(got), "id = %q", got)
 		})
 	}
 
-	t.Run("a valid 128-char id is kept", func(t *testing.T) {
+	t.Run("a valid 128-char id from a trusted proxy is kept", func(t *testing.T) {
 		id := strings.Repeat("a", 128)
-		resp, _ := fixtures.Fetch(t, http.MethodGet, ts.URL, http.Header{"X-Request-Id": {id}})
+		resp, _ := fixtures.Fetch(t, http.MethodGet, tsProxied.URL, http.Header{"X-Request-Id": {id}})
 		ehttptest.Eq(t, "1 to 128 characters are kept", resp.Header.Get("X-Request-Id"), id)
 	})
 
@@ -553,9 +559,10 @@ func TestCSecurityRequestId(t *testing.T) {
 		ehttptest.True(t, "RequestId contract", len(resp.Header.Get("X-Request-Id")) == 36, "id = %q", resp.Header.Get("X-Request-Id"))
 	})
 
-	t.Run("sane id is kept", func(t *testing.T) {
+	t.Run("a sane id from the client is not kept", func(t *testing.T) {
 		resp, _ := fixtures.Fetch(t, http.MethodGet, ts.URL, http.Header{"X-Request-Id": {"abc-123"}})
-		ehttptest.Eq(t, "RequestId contract", resp.Header.Get("X-Request-Id"), "abc-123")
+		got := resp.Header.Get("X-Request-Id")
+		ehttptest.True(t, "a client cannot choose the id of its request", got != "abc-123" && len(got) == 36, "id = %q", got)
 	})
 
 	// RFC 9112 §5.2: obs-fold and a bare LF must not let a request header

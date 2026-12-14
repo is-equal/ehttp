@@ -23,3 +23,12 @@ var SetStatus func(res any, code int)
 // no handler is set or the handler sent nothing, so the caller sends its own
 // answer.
 var SendErrorBody func(res any, code int) bool
+
+// TrustedPeer reports whether the direct peer of a *ehttp.Request (req) is a
+// trusted proxy (ehttp.WithTrustedProxies).
+var TrustedPeer func(req any) bool
+
+// LogIgnoredProxyID writes the log of a request id header name that
+// RequestIdFromProxy ignored on a *ehttp.Request (req), because the peer is
+// not a trusted proxy.
+var LogIgnoredProxyID func(req any, name string)

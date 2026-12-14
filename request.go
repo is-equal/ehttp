@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/is-equal/ehttp/internal/redact"
+	"github.com/is-equal/ehttp/internal/requestid"
 )
 
 var ErrRequestBodyTooLarge = errors.New("request body too large")
@@ -80,11 +81,12 @@ func (req *Request) quoteField(name, value string) string {
 
 // newLogger builds the logger of the request and does not cache it. The
 // library uses it, so its own log calls never freeze the fields before a
-// middleware like RequestId has run.
+// middleware like RequestId has run. Without RequestId the X-Request-Id
+// header is the value of the client, so an invalid one gives no field.
 func (req *Request) newLogger() *zap.Logger {
 	fields := make([]zap.Field, 0, 3)
 
-	if id := req.Header(HeaderXRequestID); id != "" {
+	if id := req.Header(HeaderXRequestID); requestid.Valid(id) {
 		fields = append(fields, zap.String("request_id", id))
 	}
 

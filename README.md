@@ -98,7 +98,8 @@ The middlewares run in the order of the list, outside first. Use this order:
    the panic value and the stack, not the value. Put it first.
 2. `middleware.ErrorCache(...)`: sets `Cache-Control` for error responses.
    Put it outside `Timeout`, so it covers the 503 of `Timeout`.
-3. `middleware.RequestId()`: sets `X-Request-Id`.
+3. `middleware.RequestId()`: sets a new `X-Request-Id` on each request. To
+   keep the id of your load balancer, see [Trusted proxies](#trusted-proxies).
 4. `middleware.Secure(middleware.DefaultSecureConfig)`: security headers.
 5. `ehttp.Cors(...)`: the CORS policy. Put it before any authentication, so a
    preflight request and a refused request get the CORS headers.
@@ -273,6 +274,11 @@ Read these limits before you use ehttp in production.
   or user data, so the log has only its type (`panic_type`) and the stack.
   `middleware.Recover(middleware.RecoverWithValue())` also logs the value. Use
   it in development only.
+- **`RequestId` ignores the id of the client.** By default each request gets a
+  new id, because a client could otherwise choose the id of its requests in
+  your logs. Put `RequestId` before the middlewares that log: a log entry made
+  before it runs still has the id of the client. To keep the id of a load balancer, use `RequestIdFromProxy` with
+  `WithTrustedProxies` (see [Trusted proxies](#trusted-proxies)).
 
 ## Trusted proxies
 
@@ -320,6 +326,30 @@ To find the peer ranges of your platform:
   and `https://www.cloudflare.com/ips-v6/`.
 
 Ranges change. Check the source of each platform again when you deploy.
+
+### Request id from a trusted proxy
+
+`middleware.RequestIdFromProxy(name)` keeps the request id that a trusted
+proxy sends in the header `name`. The id from any other peer is ignored, and
+the request gets a new id. The id must have 1 to 128 characters of
+`[A-Za-z0-9._-]`. Set `WithTrustedProxies`, because without it no peer is
+trusted. Development logs a warning for that mistake. Make the proxy overwrite the header of the client. If the proxy passes
+the header through, the client chooses its id.
+
+```go
+server := ehttp.NewServer(ehttp.WithTrustedProxies("10.0.0.0/8"))
+server.Use(middleware.RequestId(middleware.RequestIdFromProxy("X-Request-Id")))
+```
+
+A Google Cloud load balancer sends `X-Cloud-Trace-Context:
+TRACE_ID/SPAN_ID;o=OPTIONS`. With this header name, the id is `TRACE_ID`, which
+must be 32 hexadecimal characters and not all zero:
+
+```go
+server.Use(middleware.RequestId(middleware.RequestIdFromProxy(ehttp.HeaderXCloudTraceContext)))
+```
+
+Then the request id in your logs is the trace ID of Cloud Trace.
 
 ## Examples
 

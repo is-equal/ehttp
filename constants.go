@@ -52,6 +52,7 @@ const (
 	HeaderXRealIP             = "X-Real-Ip"
 	HeaderXRequestID          = "X-Request-Id"
 	HeaderXCorrelationID      = "X-Correlation-Id"
+	HeaderXCloudTraceContext  = "X-Cloud-Trace-Context"
 	HeaderXRequestedWith      = "X-Requested-With"
 	HeaderServer              = "Server"
 	HeaderOrigin              = "Origin"

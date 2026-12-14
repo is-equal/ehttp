@@ -124,8 +124,8 @@ type goldenScenario struct {
 
 // goldenRender flattens a response to a stable text form: status, sorted
 // headers, body length and sha256. Date is dropped; X-Request-Id is masked
-// when the request did not send one.
-func goldenRender(resp *http.Response, body []byte, sentRequestID bool) string {
+// when it is not the id that the request sent.
+func goldenRender(resp *http.Response, body []byte, sentRequestID string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "status: %d\n", resp.StatusCode)
 
@@ -142,7 +142,7 @@ func goldenRender(resp *http.Response, body []byte, sentRequestID bool) string {
 			v = goldenVary(resp.Header[k])
 		case k == "Date":
 			v = "<volatile>"
-		case k == "X-Request-Id" && !sentRequestID:
+		case k == "X-Request-Id" && v != sentRequestID:
 			v = "<uuid>"
 		}
 		fmt.Fprintf(&b, "header %s: %s\n", k, v)
@@ -209,9 +209,7 @@ func goldenDo(t *testing.T, base string, sc goldenScenario) string {
 		t.Fatal(err)
 	}
 
-	_, sent := hdr["X-Request-Id"]
-
-	return goldenRender(resp, data, sent)
+	return goldenRender(resp, data, hdr["X-Request-Id"])
 }
 
 // goldenETag fetches GET / and returns its ETag as If-None-Match.
@@ -280,7 +278,7 @@ func TestGolden(t *testing.T) {
 		{name: "admin_valid_credentials", method: "GET", path: "/admin/me", headers: map[string]string{"Authorization": "Basic ZGVtbzpkZW1vLXBhc3N3b3Jk"}},
 		{name: "admin_options", method: "OPTIONS", path: "/admin/me", headers: map[string]string{"Authorization": "Basic ZGVtbzpkZW1vLXBhc3N3b3Jk"}},
 		{name: "admin_method_not_allowed", method: "POST", path: "/admin/me", headers: map[string]string{"Authorization": "Basic ZGVtbzpkZW1vLXBhc3N3b3Jk"}},
-		{name: "request_id_echo", method: "GET", path: "/healthcheck", headers: map[string]string{"X-Request-Id": "fixed-id-1"}},
+		{name: "request_id_not_echoed", method: "GET", path: "/healthcheck", headers: map[string]string{"X-Request-Id": "fixed-id-1"}},
 	}
 
 	for _, sc := range scenarios {

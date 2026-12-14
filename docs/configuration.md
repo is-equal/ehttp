@@ -29,6 +29,7 @@ Invalid configuration panics at boot. All boot errors use one message format (`b
 | Templates | A pattern that `html/template` cannot load |
 | CORS | A configuration that is not valid |
 | `WithErrorHandler` | A nil handler |
+| `RequestIdFromProxy` | A header name that is not a token (RFC 9110 §5.1) |
 
 ## Client input
 

@@ -160,6 +160,8 @@ func init() {
 	hook.SetStatus = func(v any, code int) { hookWriter("hook.SetStatus", v).code = code }
 	hook.BootPanic = bootPanic
 	hook.SendErrorBody = func(v any, code int) bool { return hookWriter("hook.SendErrorBody", v).sendErrorBody(code) }
+	hook.TrustedPeer = func(v any) bool { return hookRequest("hook.TrustedPeer", v).trustedPeer() }
+	hook.LogIgnoredProxyID = func(v any, name string) { hookRequest("hook.LogIgnoredProxyID", v).logIgnoredProxyID(name) }
 }
 
 // hookWriter returns v as a *ResponseWriter. Any other value, also a nil
@@ -172,6 +174,18 @@ func hookWriter(where string, v any) *ResponseWriter {
 	}
 
 	return res
+}
+
+// hookRequest returns v as a *Request. Any other value, also a nil one,
+// panics at boot with the message format.
+func hookRequest(where string, v any) *Request {
+	req, ok := v.(*Request)
+	if !ok || req == nil {
+		bootPanic(where, "value of type "+fmt.Sprintf("%T", v), "it is not a non-nil *ehttp.Request",
+			"pass the *ehttp.Request that the handler gets")
+	}
+
+	return req
 }
 
 // logger returns the logger of the request, or a no-op logger.

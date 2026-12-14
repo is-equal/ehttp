@@ -246,3 +246,27 @@ func TestLibraryLogDoesNotFillTheLoggerCache(t *testing.T) {
 	ehttptest.Eq(t, "the library logged the ignored header", logs.FilterMessage("ehttp: ignored forwarded header").Len(), 1)
 	ehttptest.Eq(t, "request_id reaches the handler log", logs.FilterMessage("hit").All()[0].ContextMap()["request_id"], any("rid-7"))
 }
+
+func TestRequestLoggerOmitsAnInvalidRequestID(t *testing.T) {
+	t.Parallel()
+
+	for name, id := range map[string]string{
+		"a character outside [A-Za-z0-9._-]": "rid 1",
+		"more than 128 characters":           strings.Repeat("a", 129),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			l, logs := aObserved()
+			s := NewServer(WithLogger(l))
+			s.GET("/", func(res *ResponseWriter, req *Request) { req.Logger().Info("hit") })
+
+			r := httptest.NewRequestWithContext(t.Context(), "GET", "/", nil)
+			r.Header.Set(HeaderXRequestID, id)
+			s.ServeHTTP(httptest.NewRecorder(), r)
+
+			got, hasID := logs.FilterMessage("hit").All()[0].ContextMap()["request_id"]
+			ehttptest.True(t, "an invalid client id does not reach the log", !hasID, "request_id = %v", got)
+		})
+	}
+}
