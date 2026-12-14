@@ -20,5 +20,5 @@ reasons for it.
 | [headers.md](headers.md) | Who owns a response header: a middleware or the handler |
 | [caching.md](caching.md) | `Cache` and `ErrorCache`: the cache policy of each status |
 | [static-files.md](static-files.md) | `SendFile` and its strong `ETag` |
-| [errors.md](errors.md) | The error answers, the error handler and the log of `Recover` |
+| [errors.md](errors.md) | The error answers, the error handler, the log of `Recover` and the errors of `net/http` |
 | [request-id.md](request-id.md) | `RequestId`: a new id, or the id of a trusted proxy |

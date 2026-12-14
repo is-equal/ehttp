@@ -1,6 +1,6 @@
 ---
-title: Error answers and the log of Recover
-description: The error answers that ehttp makes itself, the error handler that writes their body, what Recover logs.
+title: Error answers and error logs
+description: The error answers that ehttp makes itself, the error handler that writes their body, what Recover logs, and where net/http errors go.
 status: implemented
 updated: 2026-12-14
 tags: [errors, router, middleware, recover, logging, server]
@@ -10,7 +10,7 @@ related:
   - request-id.md
 ---
 
-# Error answers and the log of Recover
+# Error answers and error logs
 
 ## Error answers
 
@@ -103,6 +103,16 @@ the handler of the route calls these methods and can check the case first.
 
 The client never gets the panic value.
 
+## Errors of net/http
+
+`Listen` sets `http.Server.ErrorLog` to `zap.NewStdLogAt(logger, zap.ErrorLevel)`, where `logger`
+is the server logger. `net/http` writes its own errors there: a TLS handshake error, an accept
+error, or a panic that no middleware recovered. The message of a panic has the panic value, so put
+`Recover` first. A scanner on the internet causes TLS handshake errors, so a public TLS server logs
+some error entries that are not a fault of the application. These entries have no stack trace
+(`Server.errorLog` in `server.go`), because a logger such as `zap.NewProduction` adds the stack of
+the log adapter, not of the failure.
+
 ## Decisions
 
 - **One error handler on the server, called by the framework (2026-12-14).** The error answers had
@@ -121,6 +131,10 @@ The client never gets the panic value.
   read by more people than the request. The type and the stack find the place of the panic.
   `RecoverWithValue` is for development. This is a behavior change: before, the log had the field
   `panic` with the value.
+- **net/http errors go to the server logger (2026-12-14).** Without `ErrorLog`, `net/http` writes to
+  the standard `log` package, which is plain text on stderr and has no level. The error level is
+  right because each message is a failed connection or request. Trade-off: TLS handshake errors of
+  scanners also come at error level. Filter them in the log pipeline if they are noise.
 
 - **The error answer drops the representation headers of the failed handler (2026-12-14).** The
   handler can set `Content-Length` or `Content-Encoding` and then fail. Without the removal, the
@@ -134,3 +148,4 @@ The client never gets the panic value.
 - RFC 9110 §8 (representation data and metadata) and §8.8 (validators).
 - RFC 9457 (problem details for HTTP APIs).
 - RFC 9110 §15 (status codes) and §15.5.6 (`Allow` on 405).
+- `net/http` `Server.ErrorLog`, and `zap.NewStdLogAt`.

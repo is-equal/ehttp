@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html/template"
+	"log"
 	"net"
 	"net/http"
 	"os/signal"
@@ -344,7 +345,19 @@ func (s *Server) httpServer() *http.Server {
 		WriteTimeout:                 s.writeTimeout,
 		IdleTimeout:                  s.idleTimeout,
 		MaxHeaderBytes:               s.maxHeaderBytes,
+		ErrorLog:                     s.errorLog(),
 	}
+}
+
+// errorLog sends the messages of net/http, for example a TLS handshake error
+// or a panic that no middleware recovered, to the server logger at error level.
+// The entries have no stack trace: the stack that zap adds at error level
+// (zap.NewProduction) is the stack of this adapter, not of the failure.
+func (s *Server) errorLog() *log.Logger {
+	logger := s.router.logger.WithOptions(zap.AddStacktrace(zap.DPanicLevel))
+	l, _ := zap.NewStdLogAt(logger, zap.ErrorLevel) // the error is only for an unknown level
+
+	return l
 }
 
 // shutdown gets a context without the cancel of the parent, which is done.

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/is-equal/ehttp/internal/ehttptest"
 )
 
@@ -306,4 +308,39 @@ func TestServerListenWaitsForInFlightRequests(t *testing.T) {
 
 	ehttptest.True(t, "shutdown waits for in-flight requests (up to a deadline)", handlerFinishedBeforeListenReturned,
 		"Listen returned while the handler was still running")
+}
+
+// net/http writes its own errors (a panic that no middleware recovered, a TLS
+// handshake error) to http.Server.ErrorLog. They go to the server logger as
+// structured entries at error level, not to the standard log package. The
+// stack of a logger that adds one at error level (zap.NewProduction) is the
+// stack of the log adapter, so the entry has none.
+func TestServerSendsNetHTTPErrorsToTheServerLogger(t *testing.T) {
+	logger, logs := aObserved()
+	logger = logger.WithOptions(zap.AddStacktrace(zap.ErrorLevel))
+	port := aFreePort(t)
+	s := NewServer(WithLogger(logger))
+	s.GET("/ping", aText("pong"))
+	s.POST("/panic", func(*ResponseWriter, *Request) { panic("boom") }) // POST: the client does not retry it
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	aListen(t, s, port, ctx)
+	url := "http://127.0.0.1:" + port
+	aWaitReady(t, url+"/ping")
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/panic", http.NoBody)
+
+	// net/http logs the panic before it closes the connection, so the log
+	// entry exists when the client sees the error.
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+
+	got := logs.FilterMessageSnippet("http: panic serving").All()
+
+	ehttptest.Eq(t, "one entry for the panic", len(got), 1)
+	ehttptest.Eq(t, "net/http errors are at error level", got[0].Level, zap.ErrorLevel)
+	ehttptest.Eq(t, "no stack of the log adapter", got[0].Stack, "")
 }

@@ -279,6 +279,10 @@ Read these limits before you use ehttp in production.
   your logs. Put `RequestId` before the middlewares that log: a log entry made
   before it runs still has the id of the client. To keep the id of a load balancer, use `RequestIdFromProxy` with
   `WithTrustedProxies` (see [Trusted proxies](#trusted-proxies)).
+- **`net/http` errors go to the server logger.** `Listen` sets
+  `http.Server.ErrorLog` to the server logger at error level. A panic that no
+  middleware recovers is logged there by `net/http`, with its value. Put
+  `middleware.Recover()` first to keep panic values out of the log.
 
 ## Trusted proxies
 
